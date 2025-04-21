@@ -11,7 +11,8 @@ pcd.points = o3d.utility.Vector3dVector(points_np)
 
 
 # Apply Statistical Outlier Removal
-cl, ind = pcd.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
+# cl, ind = pcd.remove_statistical_outlier(nb_neighbors=40, std_ratio=1.0)
+cl, ind = pcd.remove_radius_outlier(nb_points=10, radius=8)
 
 # Extract inliers and outliers
 inlier_cloud = pcd.select_by_index(ind)
