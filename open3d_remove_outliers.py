@@ -1,14 +1,14 @@
 import open3d as o3d
 import numpy as np
 
-# Load or generate a sample point cloud (here, a noisy sphere)
-mesh = o3d.geometry.TriangleMesh.create_sphere(radius=1.0)
-mesh.compute_vertex_normals()
-pcd = mesh.sample_points_poisson_disk(number_of_points=1000)
+import tifffile as tiff
+import numpy as np
+voxels = tiff.imread("/scratch/artemiy/test_data_for_serosa_peeling/peeling_debug/filtering_dirt_outliers_in_mask_after_wbns/tp_704_wbns_surface_voxels_true.tif")
+points_np = np.argwhere(voxels)
 
-# Add synthetic noise
-noise = np.random.normal(scale=0.02, size=np.asarray(pcd.points).shape)
-pcd.points = o3d.utility.Vector3dVector(np.asarray(pcd.points) + noise)
+pcd = o3d.geometry.PointCloud()
+pcd.points = o3d.utility.Vector3dVector(points_np)
+
 
 # Apply Statistical Outlier Removal
 cl, ind = pcd.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
