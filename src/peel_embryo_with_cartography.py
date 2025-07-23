@@ -1,4 +1,4 @@
-import datetime
+from datetime import datetime
 import warnings
 import tifffile as tiff
 import os
@@ -742,7 +742,7 @@ def detect_embryo_surface_wbns(volume: np.ndarray, threshold: str=None):
     volume = np.transpose(volume, (2, 1, 0))
 
     # subtract background once
-    subtracted_bkg = substract_background(volume, 4, 1)
+    subtracted_bkg = substract_background(volume, 4, 1) # TODO: Need to make WNBS resolution_px parameter dependetnt on actual image resolution and not hardcoded.
 
     # define all available methods
     methods = ["otsu", "yen", "li", "isodata",
@@ -941,32 +941,31 @@ def get_git_commit_hash(script_path):
 
 def copy_script_with_commit_hash(output_dir):
     """
-    Copies the script to the output directory, adding the commit hash to the filename.
+    Copies the script to the output directory, adding the commit hash and a timestamp to the filename.
 
     Args:
-        script_path: The path to the Python script to copy.
         output_dir: The directory to copy the script to.
-        commit_hash: Optional. The commit hash to include in the filename.
-                     If None, the script's original name is used.
     """
     try:
         script_path = os.path.abspath(__file__)
     except Exception as e:
         print(f"Warning: could not get this script path: {e}")
         return
+
     if script_path is None:
         print("Warning: could not get this script path.")
         return
-    
+
     script_name = os.path.basename(script_path)
     name, ext = os.path.splitext(script_name)
 
     commit_hash = get_git_commit_hash(script_path)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M")
 
     if commit_hash:
-        new_script_name = f"{name}_{commit_hash}{ext}"
+        new_script_name = f"{name}_{commit_hash}_{timestamp}{ext}"
     else:
-        new_script_name = script_name
+        new_script_name = f"{name}_{timestamp}{ext}"
 
     output_path = os.path.join(output_dir, new_script_name)
 
@@ -1024,7 +1023,10 @@ def embryo_to_surface_dist_mask(soi_mask: np.ndarray[bool],
 
 def embryo_to_onion_z_stack(embryo_volume_zyx: np.ndarray,
                            onion_dist_mask_zyx: np.ndarray,
-                           chunk_ranges: Union[list[range],List[OnionRangeConfig]] = None
+                           chunk_ranges: Union[list[range],List[OnionRangeConfig]] = None,
+                           cut_stack_range: range = None,
+                           onion_debug: bool = False,
+                           crop_stack_fraction = 0
                            ):
     """
     Peeling the embryo layer by layer, doing a Z-projection of each layer and converting to a stack
@@ -1073,6 +1075,7 @@ def embryo_to_onion_z_stack(embryo_volume_zyx: np.ndarray,
         (num_slices, Y, X),
         dtype=embryo_volume_zyx.dtype
     )
+    onion_debug_volumes = []
 
     # 4. For each slice: build a boolean mask of voxels to include, then Z-project
     if chunk_ranges is None:
@@ -1084,6 +1087,11 @@ def embryo_to_onion_z_stack(embryo_volume_zyx: np.ndarray,
             # Masked volume: zero out everything not in this layer
             # Note: broadcasting works because layer_mask is bool of shape (Z,Y,X)
             masked_vol = np.where(layer_mask, embryo_volume_zyx, 0)
+            if onion_debug:
+                onion_debug_volumes.append(masked_vol)
+            if crop_stack_fraction > 0:
+                end_z = int(Z * (1-crop_stack_fraction))
+                masked_vol = masked_vol[0:end_z,:,:]
 
             # Z‐projection (max intensity along axis=0) → shape (Y, X)
             onion_layers_zyx[layer_idx - 1] = masked_vol.max(axis=0)
@@ -1099,7 +1107,13 @@ def embryo_to_onion_z_stack(embryo_volume_zyx: np.ndarray,
             )
 
             masked_vol = np.where(chunk_mask, embryo_volume_zyx, 0)
+            if crop_stack_fraction > 0:
+                end_z = int(Z * (1-crop_stack_fraction))
+                masked_vol = masked_vol[0:end_z,:,:]
             onion_layers_zyx[out_idx] = masked_vol.max(axis=0)
+
+    if onion_debug:
+        return onion_debug_volumes
 
     return onion_layers_zyx
 
@@ -1122,7 +1136,9 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
                                  do_save_z_max_projection=True,
                                  do_save_mask=True,
                                  do_save_wbns_output=True,
-                                 load_surface_voxels_from_file: bool = False) -> Tuple[bool, np.ndarray]:
+                                 load_surface_voxels_from_file: bool = False,
+                                 do_onion_z_stack = True,
+                                 onion_debug = False) -> Tuple[bool, np.ndarray]:
     logging.info("Starting peel_embryo_with_cartography")
     xp = Backend.get_xp_module()
     sp = Backend.get_sp_module()
@@ -1227,8 +1243,9 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
             os.makedirs(mask_dir, exist_ok=True)
             tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_mask.tif"), mask_np)
             np.save(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_upscaled_mask.npy"), mask_upscaled)
-            dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 20) ################################################################## DEBUG
-            tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_distance_mask.tif"), dist_mask)
+            if do_onion_z_stack:
+                dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 50) ################################################################## DEBUG
+                tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_distance_mask.tif"), dist_mask)
             
     else: 
         logging.info("Peeling: Using provided mask")
@@ -1253,22 +1270,32 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
                                f"{series_config.id}_tp_{timepoint}_z_max_projection.tif",
                                np.uint8)
         ############################################################################################################################### DEBUG
-        dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 30)
-        onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask)
-        save_tiff_to_subfolder(onion_z_stack,
-                        output_dir,
-                        "z_onion_stack",
-                        f"{series_config.id}_tp_{timepoint}_z_onion_stack.tif",
-                        np.uint8)
-        chunk_ranges=[range(1,2), range(29,30)]
-        if series_config.onion_layer_ranges:
-            chunk_ranges = series_config.onion_layer_ranges
-        onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask, chunk_ranges=chunk_ranges)
-        save_tiff_to_subfolder(onion_z_stack,
-                        output_dir,
-                        "z_onion_stack",
-                        f"{series_config.id}_tp_{timepoint}_z_onion_stack_ranges.tif",
-                        np.uint8)
+        if do_onion_z_stack:
+            dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 50)
+            crop_fraction = 0.0  ################################################################## ONE CASE CRUTCH
+            onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask, crop_stack_fraction=crop_fraction)
+            ################################################################## ONE CASE CRUTCH
+            # save_tiff_to_subfolder(onion_z_stack,
+            #                 output_dir,
+            #                 "z_onion_stack",
+            #                 f"{series_config.id}_tp_{timepoint}_z_onion_stack.tif",
+            #                 np.uint8)
+            if series_config.onion_layer_ranges:
+                chunk_ranges = series_config.onion_layer_ranges
+                onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask, chunk_ranges=chunk_ranges, crop_stack_fraction=crop_fraction)
+                save_tiff_to_subfolder(onion_z_stack,
+                                output_dir,
+                                "z_onion_stack",
+                                f"{series_config.id}_tp_{timepoint}_z_onion_stack_ranges.tif",
+                                np.uint8)
+            if onion_debug:
+                onion_z_stacks = embryo_to_onion_z_stack(full_res_zyx, dist_mask, onion_debug=True)
+                for l_id, layer in enumerate(onion_z_stacks):
+                    save_tiff_to_subfolder(layer,
+                                    output_dir,
+                                    "z_onion_stacks_debug",
+                                    f"{series_config.id}_tp_{timepoint}_z_onion_stack_layer_{l_id}.tif",
+                                    np.uint8)
 
     if do_inverse_peeling:
         logging.info("Doing inverse peeling")
@@ -1506,7 +1533,7 @@ def main():
     copy_script_with_commit_hash(output_folder)
     
     # Setup logging
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_file = os.path.join(output_folder, f"process_{timestamp}.log")
     logging.basicConfig(
         filename=log_file,

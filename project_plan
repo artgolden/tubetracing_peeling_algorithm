@@ -68,3 +68,4 @@ For later:
 - When cropping right to the embryo, just assuming embryo is a circle when doing cylindrical projection is not good enough. Need better estimation of the embryo size and r_max.
 - Find out whether running get_isotropic_volume on GPU introduces some voxel errors from GPU specific interpolation and floating point conversions.
 - Fix leading * handling for include_patterns in config YAML
+- Need to make WNBS resolution_px parameter dependetnt on actual image resolution and not hardcoded. Also consider that I'm passing already downsampled images and may have provided wrong resolution_px parameter because of that.
