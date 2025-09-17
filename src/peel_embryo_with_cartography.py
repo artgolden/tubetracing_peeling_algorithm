@@ -32,7 +32,16 @@ from pipeline_config import *
 
 
 DEBUG_MODE = True
+ASSUME_CROPPED = True
+# VOXEL_SIZE_OVERRIDE = (2.34, .586, .586)
+VOXEL_SIZE_OVERRIDE = (1.0007151, 0.9292566, 0.9292566)
 RATIO_FOR_EXPANDING_THE_CROPPED_REGION_AROUND_THE_EMBRYO = 1.15
+
+
+angle_cur = None
+threshold_cur = None
+mask_cur = None
+
 
 def logging_broadcast(message):
     logging.info(message)
@@ -260,6 +269,11 @@ def crop_around_embryo(image_3d, mask, target_crop_shape=None) -> Optional[np.nd
     full_depth = image_3d.shape[0]
     # 4. Extract ellipse properties from RotatedRect
     (center_x, center_y), (width, height), angle_deg = rotated_rect
+    global angle_cur
+    if angle_cur is None:
+        angle_cur = angle_deg
+    else:
+        angle_deg = angle_cur
     center = (full_depth/2, center_y, center_x)  
     expand_r = RATIO_FOR_EXPANDING_THE_CROPPED_REGION_AROUND_THE_EMBRYO
     size = (full_depth, int(width*expand_r), int(height*expand_r))  
@@ -826,7 +840,7 @@ def load_and_merge_illuminations(ill_file_paths: list[str]):
     else:
         return np.mean(np.stack(images, axis=0), axis=0).astype(images[0].dtype)
     
-def get_downsampled_and_isotropic(full_res: np.ndarray, voxel_size_zyx: tuple[float, float, float]=(2.34, .586, .586), xy_downsample_factor: int=2):
+def get_downsampled_and_isotropic(full_res: np.ndarray, voxel_size_zyx: tuple[float, float, float]=VOXEL_SIZE_OVERRIDE, xy_downsample_factor: int=2):
     z_um, y_um, _ = voxel_size_zyx
     anisotropy_factor = z_um/y_um
     aniso_down = anisotropy_factor/xy_downsample_factor
@@ -842,7 +856,7 @@ def get_downsampled_and_isotropic(full_res: np.ndarray, voxel_size_zyx: tuple[fl
 
     return scaled_image.astype(full_res.dtype)
 
-def get_isotropic_volume(full_res: np.ndarray, voxel_size_zyx: tuple[float, float, float]=(2.34, .586, .586)):
+def get_isotropic_volume(full_res: np.ndarray, voxel_size_zyx: tuple[float, float, float]=VOXEL_SIZE_OVERRIDE):
     xp = Backend.get_xp_module()
     sp = Backend.get_sp_module()
     full_res = Backend.to_backend(full_res)
@@ -858,7 +872,12 @@ def threshold_image_xy(volume: np.ndarray):
     img_median = filters.median(max_projection, morphology.disk(5)) # TODO: need to replace with something based on pixel size in um
 
     th = filters.threshold_triangle(img_median)
-    mask = img_median >= th
+    global threshold_cur
+    if threshold_cur is not None:
+        th = threshold_cur
+    else:
+        threshold_cur = th
+    mask = img_median >= th #################### SUPER CRUTCH! REMOVE ASAP
 
     # Clean up the mask
     cleaning_circle_radius = round(mask.shape[1] * 0.014)
@@ -1138,6 +1157,7 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
                                  do_save_wbns_output=True,
                                  load_surface_voxels_from_file: bool = False,
                                  do_onion_z_stack = True,
+                                 do_save_onion_z_stack = True,
                                  onion_debug = False) -> Tuple[bool, np.ndarray]:
     logging.info("Starting peel_embryo_with_cartography")
     xp = Backend.get_xp_module()
@@ -1153,7 +1173,7 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
                 volume_mask_dilation_radius = 3
                 points = detect_embryo_surface_tubetracing(downsampled_zyx)
             case "wbns":
-                volume_mask_dilation_radius = -3
+                volume_mask_dilation_radius = -1
                 if load_surface_voxels_from_file:
                     # Check if the file with the precomputed surface voxels exists.
                     points_dir = os.path.join(output_dir, "surface_voxels_mask")
@@ -1244,7 +1264,7 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
             tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_mask.tif"), mask_np)
             np.save(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_upscaled_mask.npy"), mask_upscaled)
             if do_onion_z_stack:
-                dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 50) ################################################################## DEBUG
+                dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -2, 50) ################################################################## DEBUG
                 tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_tp_{timepoint}_distance_mask.tif"), dist_mask)
             
     else: 
@@ -1271,17 +1291,19 @@ def peel_embryo_with_cartography(full_res_zyx: np.ndarray,
                                np.uint8)
         ############################################################################################################################### DEBUG
         if do_onion_z_stack:
-            dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -10, 50)
+            dist_mask = embryo_to_surface_dist_mask(mask_upscaled, -2, 50)
             crop_fraction = 0.0  ################################################################## ONE CASE CRUTCH
             onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask, crop_stack_fraction=crop_fraction)
             ################################################################## ONE CASE CRUTCH
-            # save_tiff_to_subfolder(onion_z_stack,
-            #                 output_dir,
-            #                 "z_onion_stack",
-            #                 f"{series_config.id}_tp_{timepoint}_z_onion_stack.tif",
-            #                 np.uint8)
+            if do_save_onion_z_stack:
+                save_tiff_to_subfolder(onion_z_stack,
+                                output_dir,
+                                "z_onion_stack",
+                                f"{series_config.id}_tp_{timepoint}_z_onion_stack.tif",
+                                np.uint8)
             if series_config.onion_layer_ranges:
                 chunk_ranges = series_config.onion_layer_ranges
+                logging.debug(f"Using onion ranges: {chunk_ranges}")
                 onion_z_stack = embryo_to_onion_z_stack(full_res_zyx, dist_mask, chunk_ranges=chunk_ranges, crop_stack_fraction=crop_fraction)
                 save_tiff_to_subfolder(onion_z_stack,
                                 output_dir,
@@ -1384,19 +1406,28 @@ def process_timepoint(ill_file_paths: list,
     if merged_volume is None:
         logging.error(f"Error loading merged volume for files: {ill_file_paths}")
         return None
+    if not ASSUME_CROPPED:
+        # Threshold to get mask
+        mask = threshold_image_xy(merged_volume)
+        if do_save_thresholding_mask:
+            mask_dir = os.path.join(output_dir, "thresholding_mask")
+            os.makedirs(mask_dir, exist_ok=True)
+            tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_thresholding_mask_tp_{timepoint}.tif"), mask)
+        # Crop around embryo. For the first timepoint, we call without target_crop_shape.
+        # For subsequent timepoints, crop_around_embryo should use the provided target shape.
 
-    # Threshold to get mask
-    mask = threshold_image_xy(merged_volume)
-    if do_save_thresholding_mask:
-        mask_dir = os.path.join(output_dir, "thresholding_mask")
-        os.makedirs(mask_dir, exist_ok=True)
-        tiff.imwrite(os.path.join(mask_dir, f"{series_config.id}_thresholding_mask_tp_{timepoint}.tif"), mask)
-    # Crop around embryo. For the first timepoint, we call without target_crop_shape.
-    # For subsequent timepoints, crop_around_embryo should use the provided target shape.
-    if target_crop_shape is None:
-        cropped_volume = crop_around_embryo(merged_volume, mask)
+        global mask_cur
+        if mask_cur is None:
+            mask_cur = mask
+        else:
+            mask = mask_cur
+        
+        if target_crop_shape is None:
+            cropped_volume = crop_around_embryo(merged_volume, mask)
+        else:
+            cropped_volume = crop_around_embryo(merged_volume, mask, target_crop_shape)
     else:
-        cropped_volume = crop_around_embryo(merged_volume, mask, target_crop_shape)
+        cropped_volume = merged_volume
     
     if cropped_volume is None:
         logging.error(f"Error segmenting and cropping around embryo for files: {ill_file_paths}")
